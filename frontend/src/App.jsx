@@ -2,6 +2,19 @@
 import { useEffect, useState } from "react";
 import "./App.css";
 
+// Your GitHub Codespaces backend URL
+const API_BASE_URL =
+  "https://cuddly-enigma-x5xqp5gwwqqp2vj4q-8000.app.github.dev";
+
+// Convert backend response fields to the format used by our React UI
+function formatDonation(item) {
+  return {
+    ...item,
+    acceptedBy: item.accepted_by || "",
+    volunteer: item.volunteer || "",
+  };
+}
+
 function App() {
   const [page, setPage] = useState("home");
   const [role, setRole] = useState("Donor");
@@ -9,14 +22,10 @@ function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
 
-  const [donations, setDonations] = useState(() => {
-    try {
-      const saved = localStorage.getItem("hopeconnect_donations");
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
+  const [donations, setDonations] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   const [form, setForm] = useState({
     title: "",
@@ -26,13 +35,37 @@ function App() {
     description: "",
   });
 
-  // Save donations automatically
+  // Fetch donations from FastAPI backend
+  async function fetchDonations() {
+    setLoading(true);
+    setError("");
+
+    try {
+      const response = await fetch(`${API_BASE_URL}/donations`);
+
+      if (!response.ok) {
+        throw new Error("Unable to fetch donations from backend.");
+      }
+
+      const data = await response.json();
+
+      setDonations(
+        (data.donations || []).map(formatDonation)
+      );
+    } catch (err) {
+      setError(
+        "Could not connect to HopeConnect backend. Please check that your backend server is running."
+      );
+      console.error("Fetch error:", err);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  // Load donations when application starts
   useEffect(() => {
-    localStorage.setItem(
-      "hopeconnect_donations",
-      JSON.stringify(donations)
-    );
-  }, [donations]);
+    fetchDonations();
+  }, []);
 
   function handleAuth(e) {
     e.preventDefault();
@@ -40,45 +73,97 @@ function App() {
     setPage("dashboard");
   }
 
-  function addDonation(e) {
+  // Create donation through backend
+  async function addDonation(e) {
     e.preventDefault();
 
+    setSubmitting(true);
+    setError("");
+
     const newDonation = {
-      id: Date.now(),
       ...form,
       donor: name || email,
-      status: "Available",
-      acceptedBy: "",
-      volunteer: "",
     };
 
-    setDonations((previous) => [...previous, newDonation]);
+    try {
+      const response = await fetch(`${API_BASE_URL}/donations`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(newDonation),
+      });
 
-    setForm({
-      title: "",
-      category: "Food",
-      quantity: "",
-      location: "",
-      description: "",
-    });
+      const data = await response.json();
 
-    alert("Your donation has been listed!");
-    setPage("dashboard");
+      if (!response.ok) {
+        throw new Error(data.detail || "Could not create donation.");
+      }
+
+      setDonations((previous) => [
+        ...previous,
+        formatDonation(data.donation),
+      ]);
+
+      setForm({
+        title: "",
+        category: "Food",
+        quantity: "",
+        location: "",
+        description: "",
+      });
+
+      alert("Your donation has been listed successfully!");
+
+      setPage("dashboard");
+    } catch (err) {
+      setError(err.message);
+      alert(err.message);
+      console.error("Donation error:", err);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  function updateStatus(id, status, person = "") {
-    setDonations((previous) =>
-      previous.map((item) =>
-        item.id === id
-          ? {
-              ...item,
-              status,
-              ...(status === "Accepted" && { acceptedBy: person }),
-              ...(status === "Picked Up" && { volunteer: person }),
-            }
-          : item
-      )
-    );
+  // Update donation status through backend
+  async function updateStatus(id, status, person = "") {
+    setError("");
+
+    try {
+      const response = await fetch(
+        `${API_BASE_URL}/donations/${id}/status`,
+        {
+          method: "PATCH",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            status,
+            updated_by: person || name || email,
+          }),
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(
+          data.detail || "Could not update donation status."
+        );
+      }
+
+      const updatedDonation = formatDonation(data.donation);
+
+      setDonations((previous) =>
+        previous.map((item) =>
+          item.id === id ? updatedDonation : item
+        )
+      );
+    } catch (err) {
+      setError(err.message);
+      alert(err.message);
+      console.error("Status update error:", err);
+    }
   }
 
   function logout() {
@@ -89,6 +174,7 @@ function App() {
     setRole("Donor");
   }
 
+  // Dashboard calculations
   const myDonations = donations.filter(
     (item) => item.donor === (name || email)
   );
@@ -98,7 +184,9 @@ function App() {
   ).length;
 
   const acceptedCount = myDonations.filter(
-    (item) => item.status === "Accepted" || item.status === "Picked Up"
+    (item) =>
+      item.status === "Accepted" ||
+      item.status === "Picked Up"
   ).length;
 
   const deliveredCount = myDonations.filter(
@@ -118,7 +206,10 @@ function App() {
   );
 
   const volunteerTasks = donations.filter(
-    (item) => item.status === "Accepted" || item.status === "Picked Up"
+    (item) =>
+      item.status === "Accepted" ||
+      (item.status === "Picked Up" &&
+        item.volunteer === (name || email))
   );
 
   const myVolunteerTasks = donations.filter(
@@ -129,25 +220,36 @@ function App() {
   if (page === "register" || page === "login") {
     return (
       <main className="auth-page">
-        <button className="back-button" onClick={() => setPage("home")}>
+        <button
+          className="back-button"
+          onClick={() => setPage("home")}
+        >
           ← Back to Home
         </button>
 
         <section className="auth-card">
           <h1>
-            {page === "register" ? "Join HopeConnect" : "Welcome Back!"}
+            {page === "register"
+              ? "Join HopeConnect"
+              : "Welcome Back!"}
           </h1>
-          <p>Be part of a community that makes a difference.</p>
+
+          <p>
+            Be part of a community that makes a difference.
+          </p>
 
           {page === "register" && (
             <>
               <h3>Choose your role</h3>
+
               <div className="role-options">
                 {["Donor", "NGO", "Volunteer"].map((item) => (
                   <button
                     type="button"
                     key={item}
-                    className={role === item ? "role active" : "role"}
+                    className={
+                      role === item ? "role active" : "role"
+                    }
                     onClick={() => setRole(item)}
                   >
                     {item}
@@ -193,16 +295,23 @@ function App() {
             </label>
 
             <button className="submit-button">
-              {page === "register" ? "Create Account" : "Login"}
+              {page === "register"
+                ? "Create Account"
+                : "Login"}
             </button>
           </form>
 
           <p className="switch-page">
-            {page === "register" ? "Already registered?" : "New here?"}
+            {page === "register"
+              ? "Already registered?"
+              : "New here?"}
+
             <button
               className="text-button"
               onClick={() =>
-                setPage(page === "register" ? "login" : "register")
+                setPage(
+                  page === "register" ? "login" : "register"
+                )
               }
             >
               {page === "register" ? "Login" : "Register"}
@@ -217,13 +326,18 @@ function App() {
   if (page === "addDonation") {
     return (
       <main className="auth-page">
-        <button className="back-button" onClick={() => setPage("dashboard")}>
+        <button
+          className="back-button"
+          onClick={() => setPage("dashboard")}
+        >
           ← Dashboard
         </button>
 
         <section className="auth-card">
           <h1>Add a Donation</h1>
           <p>Tell NGOs what you have available.</p>
+
+          {error && <p className="error-message">{error}</p>}
 
           <form onSubmit={addDonation}>
             <label>
@@ -291,7 +405,14 @@ function App() {
               />
             </label>
 
-            <button className="submit-button">Submit Donation</button>
+            <button
+              className="submit-button"
+              disabled={submitting}
+            >
+              {submitting
+                ? "Submitting..."
+                : "Submit Donation"}
+            </button>
           </form>
         </section>
       </main>
@@ -304,29 +425,67 @@ function App() {
       <main className="dashboard">
         <nav className="navbar">
           <h2>HopeConnect ♥</h2>
+
           <button onClick={logout}>Logout</button>
         </nav>
 
         <section className="welcome">
           <p className="tagline">HOPE STARTS WITH YOU</p>
+
           <h1>Welcome, {name || email}!</h1>
           <p>Your role: {role}</p>
+
+          {error && (
+            <p className="error-message">{error}</p>
+          )}
+
+          <button
+            onClick={fetchDonations}
+            disabled={loading}
+          >
+            {loading ? "Refreshing..." : "↻ Refresh Donations"}
+          </button>
+
+          {loading && (
+            <p>Loading donations from HopeConnect server...</p>
+          )}
+
+          {!loading && donations.length === 0 && (
+            <p>No donations found in the backend yet.</p>
+          )}
 
           {/* DONOR DASHBOARD */}
           {role === "Donor" && (
             <>
               <div className="dashboard-stats">
-                <StatCard title="Total Donations" value={myDonations.length} />
-                <StatCard title="Available" value={availableCount} />
-                <StatCard title="Accepted / In Progress" value={acceptedCount} />
-                <StatCard title="Delivered" value={deliveredCount} />
+                <StatCard
+                  title="Total Donations"
+                  value={myDonations.length}
+                />
+
+                <StatCard
+                  title="Available"
+                  value={availableCount}
+                />
+
+                <StatCard
+                  title="Accepted / In Progress"
+                  value={acceptedCount}
+                />
+
+                <StatCard
+                  title="Delivered"
+                  value={deliveredCount}
+                />
               </div>
 
               <button onClick={() => setPage("addDonation")}>
                 + Add New Donation
               </button>
 
-              <h2 className="section-heading">My Donations</h2>
+              <h2 className="section-heading">
+                My Donations
+              </h2>
 
               <DonationList
                 items={myDonations}
@@ -340,13 +499,30 @@ function App() {
           {role === "NGO" && (
             <>
               <div className="dashboard-stats">
-                <StatCard title="Available" value={ngoAvailable.length} />
-                <StatCard title="Accepted" value={ngoAccepted.length} />
-                <StatCard title="Delivered" value={ngoDelivered.length} />
-                <StatCard title="Total Listed" value={donations.length} />
+                <StatCard
+                  title="Available"
+                  value={ngoAvailable.length}
+                />
+
+                <StatCard
+                  title="Accepted"
+                  value={ngoAccepted.length}
+                />
+
+                <StatCard
+                  title="Delivered"
+                  value={ngoDelivered.length}
+                />
+
+                <StatCard
+                  title="Total Listed"
+                  value={donations.length}
+                />
               </div>
 
-              <h2 className="section-heading">All Donations</h2>
+              <h2 className="section-heading">
+                All Donations
+              </h2>
 
               <DonationList
                 items={donations}
@@ -361,12 +537,29 @@ function App() {
           {role === "Volunteer" && (
             <>
               <div className="dashboard-stats">
-                <StatCard title="Delivery Opportunities" value={volunteerTasks.length} />
-                <StatCard title="My Pickups" value={myVolunteerTasks.length} />
-                <StatCard title="Delivered by Me" value={myVolunteerTasks.filter((item) => item.status === "Delivered").length} />
+                <StatCard
+                  title="Delivery Opportunities"
+                  value={volunteerTasks.length}
+                />
+
+                <StatCard
+                  title="My Pickups"
+                  value={myVolunteerTasks.filter(
+                    (item) => item.status !== "Delivered"
+                  ).length}
+                />
+
+                <StatCard
+                  title="Delivered by Me"
+                  value={myVolunteerTasks.filter(
+                    (item) => item.status === "Delivered"
+                  ).length}
+                />
               </div>
 
-              <h2 className="section-heading">Delivery Opportunities</h2>
+              <h2 className="section-heading">
+                Delivery Opportunities
+              </h2>
 
               <DonationList
                 items={volunteerTasks}
@@ -375,7 +568,9 @@ function App() {
                 updateStatus={updateStatus}
               />
 
-              <h2 className="section-heading">My Delivery Tasks</h2>
+              <h2 className="section-heading">
+                My Delivery Tasks
+              </h2>
 
               <DonationList
                 items={myVolunteerTasks}
@@ -402,12 +597,17 @@ function App() {
           <a href="#home">Home</a>
           <a href="#about">About</a>
           <a href="#donations">Donations</a>
-          <button onClick={() => setPage("login")}>Login</button>
+
+          <button onClick={() => setPage("login")}>
+            Login
+          </button>
         </div>
       </nav>
 
       <section className="hero" id="home">
-        <p className="tagline">TOGETHER, WE CAN MAKE A DIFFERENCE</p>
+        <p className="tagline">
+          TOGETHER, WE CAN MAKE A DIFFERENCE
+        </p>
 
         <h1>
           Small Acts of Kindness.
@@ -415,7 +615,9 @@ function App() {
           <span>Big Changes in Lives.</span>
         </h1>
 
-        <p>Connect your donations with communities who need them.</p>
+        <p>
+          Connect your donations with communities who need them.
+        </p>
 
         <div className="actions">
           <button
@@ -462,8 +664,13 @@ function App() {
 
       <section className="about" id="about">
         <h2>One Platform. Many Helping Hands.</h2>
-        <p>HopeConnect connects donors, NGOs and volunteers.</p>
-        <button onClick={() => setPage("register")}>Join HopeConnect</button>
+        <p>
+          HopeConnect connects donors, NGOs and volunteers.
+        </p>
+
+        <button onClick={() => setPage("register")}>
+          Join HopeConnect
+        </button>
       </section>
 
       <footer>
@@ -487,7 +694,11 @@ function StatCard({ title, value }) {
 // Donation cards and workflow
 function DonationList({ items, role, person, updateStatus }) {
   if (items.length === 0) {
-    return <p className="empty-state">No donations available yet.</p>;
+    return (
+      <p className="empty-state">
+        No donations available yet.
+      </p>
+    );
   }
 
   return (
@@ -504,17 +715,23 @@ function DonationList({ items, role, person, updateStatus }) {
 
           <p>
             <strong>Status:</strong>{" "}
-            <span className={`status-badge ${item.status.toLowerCase().replace(" ", "-")}`}>
+            <span
+              className={`status-badge ${item.status.toLowerCase().replace(" ", "-")}`}
+            >
               {item.status}
             </span>
           </p>
 
           {item.acceptedBy && (
-            <p><strong>Accepted by:</strong> {item.acceptedBy}</p>
+            <p>
+              <strong>Accepted by:</strong> {item.acceptedBy}
+            </p>
           )}
 
           {item.volunteer && (
-            <p><strong>Volunteer:</strong> {item.volunteer}</p>
+            <p>
+              <strong>Volunteer:</strong> {item.volunteer}
+            </p>
           )}
 
           {role === "NGO" && item.status === "Available" && (
@@ -537,11 +754,14 @@ function DonationList({ items, role, person, updateStatus }) {
             </button>
           )}
 
-          {(role === "Volunteer" || role === "MyVolunteerTasks") &&
+          {(role === "Volunteer" ||
+            role === "MyVolunteerTasks") &&
             item.status === "Picked Up" &&
             item.volunteer === person && (
               <button
-                onClick={() => updateStatus(item.id, "Delivered")}
+                onClick={() =>
+                  updateStatus(item.id, "Delivered", person)
+                }
               >
                 Mark as Delivered
               </button>
