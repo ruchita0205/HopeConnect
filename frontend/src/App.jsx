@@ -4,7 +4,7 @@ import "./App.css";
 
 // Your GitHub Codespaces backend URL
 const API_BASE_URL =
-  "https://cuddly-enigma-x5xqp5gwwqqp2vj4q-8000.app.github.dev";
+  "https://zkdp0taf99.execute-api.us-east-1.amazonaws.com";
 
 // Convert backend response fields to the format used by our React UI
 function formatDonation(item) {
